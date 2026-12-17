@@ -2,10 +2,11 @@ import os
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text, Column, String, Integer
 from sqlalchemy.orm import sessionmaker, DeclarativeBase, Session
-from pydantic import BaseModel, Field, EmailStr, field_validator, computed_field
+from pydantic import BaseModel, Field, EmailStr, field_validator, computed_field, ConfigDict
 from fastapi import FastAPI, HTTPException, Path, Query, Depends
 import pyodbc
 import urllib.parse
+from sqlalchemy.exc import IntegrityError
 
 # Part 1 : load db url from env
 load_dotenv()
@@ -31,11 +32,11 @@ class Base(DeclarativeBase):
     pass
 
 # create Table of on the base of your requirement
-# class Table_DB(Base):
-#     __tablename__ = "table_name"
-#     id = Column(String, primary_key=True)
-#     name = Column(String, nullable=False)
-#     age = Column(Integer, nullable=False)
+class Table_DB(Base):
+    __tablename__ = "table_name"
+    id = Column(String, primary_key=True)
+    name = Column(String, nullable=False)
+    age = Column(Integer, nullable=False)
   
 Base.metadata.create_all(bind=engine)
 print("Table is ready....")
@@ -71,10 +72,20 @@ class StudentUpdate(BaseModel):
     
     
 # schema for output
-
-
-
-
+class StudentResponse(Student_input):
+    
+    model_config = ConfigDict(from_attributes=True)
+    @computed_field
+    @property
+    def grade(self) -> str:
+        if self.version >=9.8:
+            return "A+"
+        elif self.version >=8:
+            return "A"
+        elif self.version >7:
+            return "B+"
+        else:
+            return "Fail"
 
 # db session per request
 
@@ -91,7 +102,7 @@ app = FastAPI()
 
 
 # get endpoint , depends(get_db) means before running the get method, first run the get_db function and gave me the returns
-app.get("/student_id/{student_id}")
+app.get("/student_id/{student_id}", response_model=StudentResponse, status_code=200)
 async def student_details(student_id : str = Path(..., description="id of student"),
                           db : Session = Depends(get_db)):
         student = db.get(Table_DB,student_id)
@@ -101,7 +112,57 @@ async def student_details(student_id : str = Path(..., description="id of studen
         
     
     
+# post route endpoint
+app.post("/update_version", response_model=StudentResponse, status_code=201)
+async def update_version(student : Student_input = Path(..., description="version of student"),
+                         db : sessionmaker = Depends(get_db)):
     
+    if db.get(Table_DB, student.id):
+        raise HTTPException(status_code=400, detail="student wuith the id already exist")
+    new_student = Table_DB(**student.model_dump())
+    db.add(new_student)
+    try:
+        db.commit()
+    except IntegrityError:
+        raise HTTPException(status_code=400, detail="student wuith the id already exist")
+    
+    db.refresh(new_student)
+    return new_student
+
+# put endpoint
+@app.put("/update_sutud/{student_id}")
+async def update_Std(student : StudentUpdate,
+                     student_id :str = Path(..., description="student ID"),
+                                            db : sessionmaker = Depends(get_db)):
+    student_db =db.get(Table_DB, student_id)
+    if student_db is None:
+        raise HTTPException(status_code=404, detail="this student doesn't exist in our records")
+    update = student.model_dump(exclude_unset=True)
+    
+    for key, value in update.items():
+        if hasattr(student_db, key):
+            setattr(student_db, key, value) 
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="student wuith the id already exist")
+    db.refresh(student_db)
+    return student_db
+    
+# delete endpoint
+
+@app.delete("/delete/{student_id}")
+async def deleted_id(student : StudentUpdate, 
+                     student_id : str = Path(...,description="id of student"),
+                     db : sessionmaker = Depends(get_db)):
+    student_db = db.get(Table_DB, student_id)
+    if student_db is None:
+        raise HTTPException(status_code=404, detail="not exist")
+    db.delete(student_db)
+    db.commit()
+    db.refresh()
+    return "deleted"
     
     
 
